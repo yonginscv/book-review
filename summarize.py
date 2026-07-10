@@ -14,6 +14,18 @@ load_dotenv()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.0-flash-001")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+
+# Determine which provider to use.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER")
+if not LLM_PROVIDER:
+    if GEMINI_API_KEY:
+        LLM_PROVIDER = "gemini"
+    else:
+        LLM_PROVIDER = "openrouter"
+else:
+    LLM_PROVIDER = LLM_PROVIDER.lower()
 
 SYSTEM_PROMPT = """당신은 신문 서평 전문 분석가입니다.
 제공된 뉴스 기사 목록에서 서평 대상 도서를 식별하고, 도서별로 정보를 추출·요약합니다.
@@ -130,10 +142,44 @@ def call_openrouter(articles: list) -> str:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
     }
-    resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=120)
+    resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=300)
     resp.raise_for_status()
     data = resp.json()
     return data["choices"][0]["message"]["content"]
+
+
+def call_gemini(articles: list) -> str:
+    """Send all articles to Gemini API in a single batch request."""
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not set in .env")
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    payload = {
+        "system_instruction": {
+            "parts": [
+                {"text": SYSTEM_PROMPT}
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": build_user_prompt(articles)}
+                ]
+            }
+        ]
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY,
+    }
+    resp = requests.post(url, json=payload, headers=headers, timeout=300)
+    resp.raise_for_status()
+    data = resp.json()
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError) as e:
+        raise RuntimeError(f"Failed to parse Gemini API response: {data}") from e
 
 
 def main():
@@ -167,8 +213,12 @@ def main():
         print("파싱된 기사가 없습니다. 종료합니다.")
         sys.exit(1)
 
-    print(f"AI 서평 분석 중... (모델: {OPENROUTER_MODEL})")
-    summary = call_openrouter(articles)
+    if LLM_PROVIDER == "gemini":
+        print(f"AI 서평 분석 중... (제공자: Gemini API, 모델: {GEMINI_MODEL})")
+        summary = call_gemini(articles)
+    else:
+        print(f"AI 서평 분석 중... (제공자: OpenRouter, 모델: {OPENROUTER_MODEL})")
+        summary = call_openrouter(articles)
 
     date_match = re.match(r"(\d{4}-\d{2}-\d{2})", input_path.stem)
     date_label = date_match.group(1) if date_match else input_path.stem

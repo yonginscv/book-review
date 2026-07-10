@@ -13,6 +13,21 @@ load_dotenv()
 # Configuration
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.0-flash-001")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+
+# Determine which provider to use.
+# If LLM_PROVIDER is explicitly set, use it. Otherwise, default to gemini if GEMINI_API_KEY is present,
+# or openrouter if OPENROUTER_API_KEY is present.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER")
+if not LLM_PROVIDER:
+    if GEMINI_API_KEY:
+        LLM_PROVIDER = "gemini"
+    else:
+        LLM_PROVIDER = "openrouter"
+else:
+    LLM_PROVIDER = LLM_PROVIDER.lower()
+
 RESULT_NUMBER = int(os.getenv("RESULT_NUMBER", "10"))
 PROVIDER_CODES = json.loads(
     os.getenv("PROVIDER_CODES", '["01100401", "01100801", "01101001", "02100101"]')
@@ -139,7 +154,7 @@ def build_user_prompt(articles: list) -> str:
         "- **저자/역자:** (기사에 명시된 경우)\n"
         "- **출판사:** (기사에 명시된 경우)\n"
         "- **소개 신문사:** 동아일보 (2026-02-15), 조선일보 (2026-02-14)\n"
-        "- **핵심 내용:** 도서의 주제, 주요 내용, 구성을 3~5문장으로 요약\n"
+        "- **내용:** 도서의 주제, 주요 내용, 구성을 최대한 자세히 정리\n"
         "- **서평 관점:** 각 신문사가 이 책을 어떤 시각으로 바라보는지 간략히 정리. 비평적 견해나 추천 이유가 있으면 포함.\n\n"
         "### 중복 도서 처리 규칙\n\n"
         "- 도서 제목이 동일하면 반드시 하나의 항목으로 병합합니다.\n"
@@ -165,10 +180,44 @@ def call_openrouter(articles: list) -> str:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
     }
-    resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=120)
+    resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=300)
     resp.raise_for_status()
     data = resp.json()
     return data["choices"][0]["message"]["content"]
+
+
+def call_gemini(articles: list) -> str:
+    """Send all articles to Gemini API in a single batch request."""
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not set in .env")
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    payload = {
+        "system_instruction": {
+            "parts": [
+                {"text": SYSTEM_PROMPT}
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": build_user_prompt(articles)}
+                ]
+            }
+        ]
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY,
+    }
+    resp = requests.post(url, json=payload, headers=headers, timeout=300)
+    resp.raise_for_status()
+    data = resp.json()
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError) as e:
+        raise RuntimeError(f"Failed to parse Gemini API response: {data}") from e
 
 
 def save_articles(articles: list) -> str:
@@ -254,8 +303,12 @@ def main():
     # 5. AI batch summarization
 
     print("\n[5/5] AI 서평 분석 중...")
-    print(f"    모델: {OPENROUTER_MODEL}")
-    summary = call_openrouter(articles)
+    if LLM_PROVIDER == "gemini":
+        print(f"    제공자: Gemini API, 모델: {GEMINI_MODEL}")
+        summary = call_gemini(articles)
+    else:
+        print(f"    제공자: OpenRouter, 모델: {OPENROUTER_MODEL}")
+        summary = call_openrouter(articles)
 
     # Save
     filename = save_result(summary)
