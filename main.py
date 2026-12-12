@@ -180,7 +180,7 @@ def call_openrouter(articles: list) -> str:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
     }
-    resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=300)
+    resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=900)
     resp.raise_for_status()
     data = resp.json()
     return data["choices"][0]["message"]["content"]
@@ -211,7 +211,7 @@ def call_gemini(articles: list) -> str:
         "Content-Type": "application/json",
         "x-goog-api-key": GEMINI_API_KEY,
     }
-    resp = requests.post(url, json=payload, headers=headers, timeout=300)
+    resp = requests.post(url, json=payload, headers=headers, timeout=1200)
     resp.raise_for_status()
     data = resp.json()
     try:
